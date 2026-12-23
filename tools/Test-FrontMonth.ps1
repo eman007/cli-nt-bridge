@@ -58,6 +58,17 @@ $script:CSharpHarness
         Check("schedule: a monthly contract (CL) follows NinjaTrader, not the quarterly rule",
               FeedGuardRollover.FromSchedule("CL", D("2026-10-20"), cl) == "CL 11-26" && FeedGuardRollover.Quarterly("CL", D("2026-10-20"), 8) == "CL 12-26",
               FeedGuardRollover.FromSchedule("CL", D("2026-10-20"), cl));
+        // roll DATES out of contract order - NinjaTrader's real GC list (MasterInstruments.UserData, 2026-11):
+        // 12-26 rolls 07-24, BEFORE 10-26's 07-29. NinjaTrader's rule: the latest contract month whose roll
+        // date has passed. Picking the latest roll DATE named GC 10-26 while NinjaTrader traded 12-26.
+        var gc = Rolls("2026-08-01", "2026-05-27", "2026-10-01", "2026-07-29", "2026-12-01", "2026-07-24",
+                       "2027-02-01", "2026-11-26", "2027-04-01", "2027-01-27");
+        foreach (var c in new[] { new[] { "2026-07-01", "GC 08-26" }, new[] { "2026-07-24", "GC 12-26" }, new[] { "2026-07-28", "GC 12-26" },
+                                  new[] { "2026-07-29", "GC 12-26" }, new[] { "2026-09-15", "GC 12-26" }, new[] { "2026-11-02", "GC 12-26" },
+                                  new[] { "2026-11-26", "GC 02-27" }, new[] { "2027-01-27", "GC 04-27" } }) {
+            string g = FeedGuardRollover.FromSchedule("GC", D(c[0]), gc);
+            Check("schedule: GC out-of-order roll dates, " + c[0] + " -> " + c[1], g == c[1], g ?? "null");
+        }
         Check("schedule: no roll on or before today -> null (caller uses the rule)", FeedGuardRollover.FromSchedule("MNQ", D("2026-01-05"), mnq) == null, "answered");
         Check("schedule: empty -> null", FeedGuardRollover.FromSchedule("MNQ", D("2026-09-10"), Rolls()) == null, "answered");
         Check("schedule: null -> null", FeedGuardRollover.FromSchedule("MNQ", D("2026-09-10"), null) == null, "answered");

@@ -32,7 +32,8 @@ function Get-GuardDefaults {
         # The overwatch's finer timings (each explained where Guard-Overwatch.ps1 uses it).
         overwatch     = @{ startupGraceSeconds = 300; feedDeferMaxSeconds = 900; feedSourceOutageMaxSeconds = 1800
                            sourceVerdictMaxAgeMinutes = 20; restoreAfterAnyRestart = $true; restoreMaxAgeMinutes = 240
-                           strategyCacheMinutes = 60; strategyDisableMarkerWindowMinutes = 60; connSettleSeconds = 30
+                           strategyCacheMinutes = 60; strategyDisableMarkerWindowMinutes = 60; disableQuietSeconds = 300
+                           connSettleSeconds = 30
                            connRetryCooldownMinutes = 10; connRestoreMinUptimeSeconds = 180; restoreDeferMaxMinutes = 12
                            bridgeTimeoutSeconds = 30; relauncherStaleSeconds = 180; dryRunRemedy = $false
                            dumpFullMemory = $true; dumpTimeoutSeconds = 180; dumpKeep = 2 }

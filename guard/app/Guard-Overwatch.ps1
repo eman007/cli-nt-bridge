@@ -144,7 +144,7 @@ function Read-State {
     # Center on 2026-08-25, so it stays rare and evidence-driven.
     $s = [ordered]@{ consecutive = 0; fault = ''; lastRemedyUtc = ''; pendingRestore = $false; killedAtUtc = ''
                      restoredForStart = ''; verifyNames = ''; verifyUntil = ''; lastAliveUtc = ''
-                     feedEpisodeUtc = ''; connAttemptUtc = ''; disableHandledUtc = ''
+                     feedEpisodeUtc = ''; connAttemptUtc = ''; disableHandledUtc = ''; disableWaitUtc = ''
                      restoreDeferSinceUtc = ''; lockHoldAlertUtc = ''; downAlerted = ''; lastBackupUtc = ''
                      dupScanLocal = ''; startNote = ''; noFeedGuardNoted = ''
                      # strategy-list reads the Control Center timed out in a row; while above 0 every
@@ -1284,6 +1284,10 @@ if (-not $fault) {
     # ! WAIT FOR THE DUST TO SETTLE. Only act with the feed guard idle (rung 0) and market data
     #   flowing. Re-enabling mid-ladder is pointless - its disconnect rung would just disable them
     #   again - and during a flap the markers keep arriving, so acting on each would thrash the grid.
+    # ! AND WAIT FOR THE FLAP TO END. Rung 0 + fresh data is true between drops too: on 2026-10-31 both
+    #   broker connections dropped every ~30s for hours, NinjaTrader disabled a strategy (4 losses in
+    #   5 minutes), this re-enabled it a minute later, and the phone got a "restored" push every ~3
+    #   minutes. Act only once the newest disable is disableQuietSeconds old - one restore, one push.
     # -----------------------------------------------------------------------------------------
     if ($cfg.restoreStrategies -and -not $needsRestore -and -not $Report -and
         ($null -ne $arRung -and $arRung -eq 0) -and
@@ -1293,7 +1297,15 @@ if (-not $fault) {
         if ($null -ne $mark) {
             $handled = $null
             if ($state.disableHandledUtc) { try { $handled = [DateTime]::Parse($state.disableHandledUtc).ToUniversalTime() } catch { } }
-            if ($null -eq $handled -or $mark -gt $handled) {
+            $quietFor = ([DateTime]::UtcNow - $mark).TotalSeconds
+            if (($null -eq $handled -or $mark -gt $handled) -and $quietFor -lt $cfg.disableQuietSeconds) {
+                if ($state.disableWaitUtc -ne $mark.ToString('o')) {
+                    Log ("strategies disabled by something at " + $mark.ToString('o') + " - waiting for " +
+                         "$($cfg.disableQuietSeconds)s with no further drop before restoring (connections may be flapping)")
+                    $state.disableWaitUtc = $mark.ToString('o')
+                }
+            }
+            elseif ($null -eq $handled -or $mark -gt $handled) {
                 Log ("strategies were disabled by something at " + $mark.ToString('o') +
                      " (connection drop / recovery disconnect) and the feed is back - checking the record")
                 if (Invoke-StrategyRestore 'strategies disabled by a connection drop' $upSeconds) {

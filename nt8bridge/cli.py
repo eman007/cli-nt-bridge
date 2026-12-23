@@ -43,6 +43,8 @@ from nt8bridge import perfwindow as ntperfwindow
 from nt8bridge import chartseries as ntchartseries
 from nt8bridge import histdump as nthistdump
 from nt8bridge import histget as nthistget
+from nt8bridge import simaccount as ntsimaccount
+from nt8bridge import commission as ntcommission
 
 CAPABILITY = """\
 NT8 Bridge -- Claude CAN control NinjaTrader 8.
@@ -90,6 +92,11 @@ Commands:
   python -m nt8bridge connwatch --name X         auto-reconnect inadvertent drops (loop)
   python -m nt8bridge watchdog                   restart NT8 if it hangs/crashes
 
+  python -m nt8bridge simaccount list            sim accounts: starting cash, commission template, cash value
+  python -m nt8bridge simaccount add --name SimX --cash 50000 [--commission 'Broker Commission']  OFFLINE (NT8 closed): new sim account
+  python -m nt8bridge simaccount set --name SimX [--cash N] [--commission T]  OFFLINE: change starting cash/commission
+  python -m nt8bridge commission list            commission templates + per-symbol rates
+  python -m nt8bridge commission add --name T --from 'Broker Commission' --rate MNQ=0.5  new template (loads at next NT8 start)
 Full reference: NT8Bridge/README.md
 """
 
@@ -1127,6 +1134,79 @@ def _watchdog(threshold: float, interval: float, exe: str) -> int:
     return 0
 
 
+def _nt8_closed_or_refuse(command: str, dry_run_hint: bool = True) -> bool:
+    """Writes to NT8's files need NT8 CLOSED: a running NT8 writes its in-memory accounts back at
+    shutdown, so the edit would be lost. 'Could not read the process list' counts as running."""
+    try:
+        ntsimaccount.ensure_nt8_closed()
+        return True
+    except ntsimaccount.NT8RunningError as e:
+        msg = str(e) + (" (add --dry-run to preview)." if dry_run_hint else ".")
+        print(json.dumps({"command": command, "ok": False, "status": "refused", "message": msg}, indent=2))
+        return False
+
+
+def _simaccount(args) -> int:
+    import sqlite3
+    root = ntio.nt8_root()
+    cmd = f"simaccount {args.action}"
+    try:
+        if args.action == "list":
+            print(json.dumps({"command": cmd, "ok": True,
+                              "accounts": ntsimaccount.list_sim_accounts(root)}, indent=2))
+            return 0
+        if not args.dry_run and not _nt8_closed_or_refuse(cmd):
+            return 3
+        fn = ntsimaccount.add_sim_account if args.action == "add" else ntsimaccount.set_sim_account
+        res = fn(root, args.name, args.cash, args.commission, args.display_name,
+                 dry_run=args.dry_run, ensure_closed=ntsimaccount.ensure_nt8_closed)
+    except ntsimaccount.NT8RunningError as e:  # NT8 appeared between the first check and the lock
+        print(json.dumps({"command": cmd, "ok": False, "status": "refused", "message": str(e)}, indent=2))
+        return 3
+    except (ntsimaccount.SimAccountError, sqlite3.Error, OSError, ValueError) as e:
+        print(json.dumps({"command": cmd, "ok": False, "status": "error",
+                          "message": f"{type(e).__name__}: {e}" if not isinstance(e, ntsimaccount.SimAccountError)
+                          else str(e)}, indent=2))
+        return 1
+    note = None
+    if args.action == "set" and "SimulatorInitialCash" in res.get("changed", {}):
+        note = "The new starting cash takes effect at the account's next Reset (Accounts tab)."
+    wrote = res.get("backup") is not None
+    if wrote and ntrestart.process_listed()[0] is not False:
+        # NT8 started between the in-lock check and the commit: it may have loaded the old rows.
+        note = ((note + " ") if note else "") + ("WARNING: NinjaTrader is running now. It may have "
+                "started before the write committed; restart it to be sure it loaded the change.")
+    print(json.dumps({"command": cmd, "ok": True, **res,
+                      "next": "Start NinjaTrader; the change loads with it." if wrote else None,
+                      "note": note}, indent=2))
+    return 0
+
+
+def _commission(args) -> int:
+    root = ntio.nt8_root()
+    cmd = f"commission {args.action}"
+    try:
+        if args.action == "list":
+            print(json.dumps({"command": cmd, "ok": True,
+                              "templates": ntcommission.list_templates(root)}, indent=2))
+            return 0
+        rates = dict(ntcommission.parse_rate(r) for r in (args.rate or []))
+        if args.force and not _nt8_closed_or_refuse(cmd, dry_run_hint=False):
+            return 3
+        res = ntcommission.add_template(root, args.name, args.base, rates, clear=args.clear, force=args.force)
+    except (ntcommission.CommissionError, ValueError) as e:
+        print(json.dumps({"command": cmd, "ok": False, "status": "error", "message": str(e)}, indent=2))
+        return 1
+    except OSError as e:
+        print(json.dumps({"command": cmd, "ok": False, "status": "error",
+                          "message": f"{type(e).__name__}: {e}"}, indent=2))
+        return 1
+    print(json.dumps({"command": cmd, "ok": True, **res,
+                      "next": "NT8 loads it at the next start; assign it with "
+                              "`simaccount add/set --commission`."}, indent=2))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="nt8bridge", add_help=True)
     sub = parser.add_subparsers(dest="command")
@@ -1422,6 +1502,28 @@ def main(argv: list[str]) -> int:
     p_hg.add_argument("--replay-dir", dest="replay_dir", default="", help="db/replay dir (default: <NT8>/db/replay)")
     p_hg.add_argument("--timeout", type=float, default=600.0, help="AddOn wait per date, seconds (heavy MNQ days run 300-460s)")
 
+    p_sim = sub.add_parser("simaccount", help="list/add/edit sim accounts (writes need NT8 CLOSED)")
+    sim_sub = p_sim.add_subparsers(dest="action", required=True)
+    sim_sub.add_parser("list", help="sim accounts + starting cash + commission (read-only, NT8 may run)")
+    for act in ("add", "set"):
+        sp = sim_sub.add_parser(act)
+        sp.add_argument("--name", required=True, help="account name, e.g. SimNew")
+        sp.add_argument("--cash", type=float, required=(act == "add"), default=None,
+                        help="starting balance (SimulatorInitialCash)")
+        sp.add_argument("--commission", default=None,
+                        help="commission template name; 'none' = no template. add defaults to Sim101's")
+        sp.add_argument("--display-name", dest="display_name", default=None)
+        sp.add_argument("--dry-run", dest="dry_run", action="store_true", help="show what would be written")
+    p_comm = sub.add_parser("commission", help="list/create commission templates")
+    comm_sub = p_comm.add_subparsers(dest="action", required=True)
+    comm_sub.add_parser("list")
+    ca = comm_sub.add_parser("add")
+    ca.add_argument("--name", required=True, help="new template name (= file name)")
+    ca.add_argument("--from", dest="base", required=True, help="existing template to copy")
+    ca.add_argument("--rate", action="append", help="SYMBOL=PER_CONTRACT, repeatable (e.g. MNQ=0.5)")
+    ca.add_argument("--clear", action="store_true", help="drop the base template's rates first")
+    ca.add_argument("--force", action="store_true", help="overwrite an existing template (NT8 must be closed)")
+
     if not argv:
         print(CAPABILITY)
         return 0
@@ -1512,5 +1614,9 @@ def main(argv: list[str]) -> int:
         return _histdump(args)
     if args.command == "histget":
         return _histget(args)
+    if args.command == "simaccount":
+        return _simaccount(args)
+    if args.command == "commission":
+        return _commission(args)
     print(CAPABILITY)
     return 0

@@ -75,7 +75,7 @@ Set up a Strategy Analyzer tab once (strategy, instrument, dates, commission); `
 
 ## Commands
 
-35 commands, grouped by what they do:
+38 commands, grouped by what they do:
 
 **Setup & diagnostics**
 ```
@@ -130,6 +130,12 @@ connwatch     auto-reconnect INADVERTENT drops only (loop)
 feedhealth    detect a FROZEN-but-connected feed via last-tick age
 feedwatch     loop-alert on a frozen feed (detect-only)
 chartseries   change a LIVE chart's data series (instrument + bar type/period)
+```
+
+**Account setup** (offline: NinjaTrader closed)
+```
+simaccount    list sim accounts; add one (name, starting cash, commission template) or set them
+commission    list commission templates; add one copied from another with new per-contract rates
 ```
 
 **Resilience**
@@ -230,6 +236,62 @@ python -m nt8bridge account --name Sim101
 ```
 
 It answers the questions a stalled status feed can't: **is a position actually open right now**, what are the live stop/target orders, and what were the real fills. Read-only — it never submits, cancels, or flattens.
+
+### `simaccount` / `commission` — sim accounts and commission templates (offline)
+Creates NT8 simulation accounts with a name, starting balance and commission
+template, and creates commission templates, without clicking through the
+Accounts tab. No AddOn involved: it edits NT8's own files.
+
+```bash
+python -m nt8bridge simaccount list                       # read-only, NT8 may be running
+python -m nt8bridge commission list                       # templates + per-symbol rates
+python -m nt8bridge commission add --name "Sim 0.62" --from "Broker Commission" --rate MNQ=0.62 --rate MES=0.62
+python -m nt8bridge simaccount add --name SimNew --cash 50000 --commission "Sim 0.62"   # NT8 CLOSED
+python -m nt8bridge simaccount set --name SimNew --cash 100000                          # NT8 CLOSED
+```
+
+- **Account writes need NinjaTrader closed, and NT8 Guard paused.** NT8 holds
+  accounts in memory and writes them back at shutdown, so an edit made while it
+  runs is lost. `add`/`set` refuse (exit 3) unless the process list was read and
+  `NinjaTrader.exe` is not in it. Because the Guard can relaunch NT8 at any
+  moment, the check runs a second time while the tool holds the DB write lock
+  (`BEGIN IMMEDIATE`), just before the backup and the write. `--dry-run` previews
+  and is allowed any time. Even NT8's own "Add Simulation Account..." needs a
+  disconnect/reconnect before the account trades, so there is no live path that
+  avoids one. Batch new accounts with a restart.
+- Every write first copies the DB, under the same lock, to
+  `db/NinjaTrader.sqlite.bak-simaccount-<date>-<time>-<microseconds>`. Each
+  write in a batch gets its own copy, so the first one is the untouched DB.
+- Refused outright: an account named like an existing one (any case), a
+  starting cash that isn't a finite number > 0, any non-sim account (Provider ≠
+  15), NT8's built-in `Backtest` account, an `Accounts` table whose columns
+  differ from 8.1.9.1's, and a DB in WAL mode (the backup is a file copy that
+  assumes NT8's rollback journal). If NT8 is running right after the commit, the
+  output warns you to restart it.
+- `--commission` must match a template's name **exactly, case included**. NT8
+  matches the name case-sensitively, while Windows file lookups don't; a near
+  miss is rejected with a "did you mean".
+- The row copies the fields NT8 writes for a GUI-made sim account (Provider 15,
+  USD, 40/30 ms delays, the same 31 `AccountItems`, CashValue = NetLiquidation =
+  starting cash). Checked column by column against an account made in the GUI:
+  only Id, name, cash and commission differ.
+- `--commission` defaults to Sim101's template (what the GUI gives a new account);
+  `--commission none` stores no template.
+- `set --cash` changes the **starting** balance, which NT8 applies at the account's
+  next Reset. The current cash value and trade history are left alone.
+- `commission add` copies an existing template and edits only `<Name>` and the
+  per-symbol rates: new symbols are written as `SYM|0|0|0|0|rate`, the form NT8's
+  own futures lines use, and existing symbols get only their last field (per
+  contract) changed. If such a line has a non-zero **minimum**, the minimum is
+  kept and listed under `minimumsKept`. Use new symbols for futures only (the
+  written form is InstrumentType 0). `--clear` starts from no rates. Writing a
+  new file while NT8 runs is expected to be harmless, but that is unverified;
+  NT8 loads it at the next start. `--force` (overwrite) needs NT8 closed, copies
+  the old file to `<name>.xml.bak-<stamp>`, writes to a `.tmp` and swaps it in,
+  and refuses a name that differs from the existing file only in case. The
+  output deserializes with NT8's own `Cbi.Commission` type.
+- Checked on NinjaTrader 8.1.9.1: NT8 loads an account made with this tool at its
+  next start, with the name, starting cash and commission the tool wrote.
 
 ### performance & perfwindow — trade cost reporting
 

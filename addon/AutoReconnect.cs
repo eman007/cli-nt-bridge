@@ -2585,18 +2585,21 @@ namespace NinjaTrader.NinjaScript.AddOns
             return symbol + " ##-##";   // unreachable in practice; leaves the alias so the failure shows in the log
         }
 
-        // NinjaTrader's own roll schedule as (contract month, roll date) pairs: the contract of the latest
-        // roll on or before today. null - and the caller falls back to the quarterly rule - when there is
-        // no roll on or before today, or when that contract's month is already over (NinjaTrader's list
-        // has not been brought up to date). The caller also runs PickFront on the answer: a contract can
-        // expire well before its month is over (index futures on the 3rd Friday).
+        // NinjaTrader's own roll schedule as (contract month, roll date) pairs: the LATEST CONTRACT MONTH
+        // whose roll date is on or before today - NinjaTrader's own rule. null - and the caller falls back
+        // to the quarterly rule - when there is no roll on or before today, or when that contract's month is
+        // already over (NinjaTrader's list has not been brought up to date). The caller also runs PickFront
+        // on the answer: a contract can expire well before its month is over (index futures on the 3rd Friday).
+        // ! NOT the pair with the latest roll DATE: the dates are not in contract order. GC in NinjaTrader's
+        //   list: 10-26 rolls 2026-07-29 but 12-26 rolls 2026-07-24, so latest-date named GC 10-26 from
+        //   07-29 to 10-01 while NinjaTrader traded 12-26 (and again on 2026-11-02).
         internal static string FromSchedule(string symbol, DateTime today, IList<KeyValuePair<DateTime, DateTime>> rolls)
         {
             if (rolls == null) return null;
             bool found = false;
-            DateTime bestRoll = DateTime.MinValue, month = DateTime.MinValue;
+            DateTime month = DateTime.MinValue;
             foreach (KeyValuePair<DateTime, DateTime> r in rolls)
-                if (r.Value.Date <= today.Date && (!found || r.Value > bestRoll)) { found = true; bestRoll = r.Value; month = r.Key; }
+                if (r.Value.Date <= today.Date && (!found || r.Key > month)) { found = true; month = r.Key; }
             if (!found) return null;
             if (today.Date >= new DateTime(month.Year, month.Month, 1).AddMonths(1)) return null;
             return symbol + " " + month.ToString("MM-yy", Inv);

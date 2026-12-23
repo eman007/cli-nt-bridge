@@ -6,6 +6,38 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-22
+
+### Added
+
+- **`simaccount`: make and edit NinjaTrader sim accounts from the command line.** `list` shows every sim
+  account with its starting cash and commission template. `add --name --cash [--commission]` creates one.
+  `set` changes the starting cash or commission template of an existing one. The account it writes
+  matches one made in NinjaTrader's own Accounts tab field for field; only the Id, name, cash and
+  commission differ.
+  - Writes need NinjaTrader **closed** (NT8 Guard paused, or it relaunches NinjaTrader mid-write). The
+    tool refuses with exit 3 while `NinjaTrader.exe` runs, and checks again while it holds the database
+    write lock.
+  - Every write first copies `db\NinjaTrader.sqlite` to a timestamped `.bak-simaccount-...` file.
+  - `--dry-run` previews any time; `list` is read-only and safe while NinjaTrader runs.
+  - NinjaTrader loads the new account at its next start (checked on 8.1.9.1).
+- **`commission`: make commission templates.** `list` shows each template's per-contract rates.
+  `add --name --from <template> --rate MNQ=0.5 ...` copies an existing template with new futures rates,
+  per side, per contract. A new template can be written while NinjaTrader runs; it loads at the next
+  start. `--force` overwrites one (NinjaTrader closed), keeping a backup of the old file.
+
+### Fixed
+
+- **Feed guard: the front month by NinjaTrader's roll schedule.** It took the contract with the latest
+  roll *date*, but the dates in NinjaTrader's list are not in contract order (GC 12-26 rolls before
+  GC 10-26), so for weeks it watched a contract NinjaTrader no longer traded. It now takes the latest
+  contract *month* whose roll date has passed, which is NinjaTrader's own rule.
+- **NT8 Guard: one restore after a connection flap, not one per drop.** When connections dropped every
+  ~30 seconds for hours, NinjaTrader disabled a strategy, Guard re-enabled it a minute later, and the
+  operator got a "restored" alert every few minutes. Guard now waits until the newest disable is
+  `disableQuietSeconds` old (default 300) before it restores.
+  These two fixes are in the source only. The NT8 Guard install zip is still 0.9.5 (attached to release 1.7.5) and does not include them yet.
+
 ## [1.7.5] - 2026-10-19
 
 ### Added
